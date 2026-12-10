@@ -1,7 +1,11 @@
 
+vendor_device="$(getprop ro.product.vendor.device)"
+
 mount -o bind /mnt/phh/empty_dir /vendor/app/qti-logkit || true
 mount -o bind /mnt/phh/empty_dir /vendor/app/qti-logkit-lite || true
-mount -o bind /system/mystic/vo /vendor/overlay || true
+if [ "$vendor_device" != "a52sxq" ]; then
+    mount -o bind /system/mystic/vo /vendor/overlay || true
+fi
 mount -o bind /mnt/phh/empty /vendor/apex || true
 mount -o bind /system/mystic/group /vendor/etc/group || true
 mount -o bind /system/mystic/passwd /vendor/etc/passwd || true
@@ -40,7 +44,7 @@ fi
 vendor_overlays=$(ls /vendor/overlay)
 
 for overlay in $vendor_overlays; do
-    if [[ ! $overlay == *"utout"* ]] && [[ ! $overlay == *"DarkTheme"* ]] && [[ ! $overlay == *"framework"* ]]; then
+    if [[ ! $overlay == *"utout"* ]] && [[ ! $overlay == *"DarkTheme"* ]] && [[ ! $overlay == *"framework"* ]] && [[ ! $overlay == *"Ims"* ]]; then
         if [ -f "/vendor/overlay/$overlay" ]; then
             mount -o bind /system/phh/empty "/vendor/overlay/$overlay" || true
         fi
@@ -50,7 +54,7 @@ for overlay in $vendor_overlays; do
     fi
 done
 
-if getprop ro.vendor.build.fingerprint | grep -qiE '^samsung/' ;then
+if [ "$vendor_device" != "a52sxq" ] && getprop ro.vendor.build.fingerprint | grep -qiE '^samsung/' ;then
     mount -o bind /mnt/phh/empty_dir "/vendor/overlay" || true
 fi
 
@@ -75,7 +79,7 @@ chown -h system.system $frp_node
 chmod 0660 $frp_node
 
 # Drop samsung overlays
-if getprop ro.vendor.build.fingerprint | grep -qiE '^samsung'; then
+if [ "$vendor_device" != "a52sxq" ] && getprop ro.vendor.build.fingerprint | grep -qiE '^samsung'; then
     mount -o bind /system/phh/empty /vendor/overlay
 fi
 
@@ -157,4 +161,41 @@ if [ "$(getprop ro.product.vendor.device)" = "laurel_sprout" ]; then
     resetprop_phh ro.audio.spatializer_enabled false
     resetprop_phh ro.oplus.audio.effect.speaker_geq false
     resetprop_phh audio.offload.video false
+fi
+
+# Samsung Galaxy A52s 5G (a52sxq) device-specific overrides
+if [ "$vendor_device" = "a52sxq" ]; then
+    setprop vendor.display.enable_rounded_corner 0
+    setprop debug.stagefright.ccodec 4
+    bt_cap="$(getprop persist.vendor.bt.a2dp_offload_cap)"
+    [ -n "$bt_cap" ] && setprop persist.vendor.qcom.bluetooth.a2dp_offload_cap "$bt_cap"
+
+    # SurfaceFlinger 120Hz duration-based VSync scheduling & ADPF CPU hints
+    # (post-fs-data, before surfaceflinger starts; overrides /vendor/build.prop)
+    setprop debug.sf.hwc.min.duration 1700000
+    setprop debug.sf.predict_hwc_composition_strategy 1
+    setprop debug.sf.treat_170m_as_sRGB 1
+    setprop debug.sf.oplus_display_trace.enable 0
+    setprop debug.sf.enable_adpf_cpu_hint true
+    setprop debug.renderengine.backend skiaglthreaded
+
+    # Non-LTPO a52sxq panel: disable OnePlus 13T ADFR/PDFR variable refresh
+    setprop persist.oplus.display.vrr.adfr 0
+    setprop persist.oplus.display.vrr.adfr.ept false
+    setprop persist.oplus.display.vrr.pdfr 0
+
+    # Lighter Kawase blur caching for 120 Hz glass blur
+    setprop debug.renderengine.blur_algorithm kawase
+    setprop debug.renderengine.blur_cache 1
+    setprop persist.renderengine.shader_disk_cache 1
+    setprop debug.backdrop.blur.cache.enable 1
+    setprop debug.backdrop.blur.cache.frames 3
+    setprop debug.sf.unidraw.blur_throttle_ms 16
+
+    # Samsung ET713 optical UDFPS via AIDL Fingerprint HAL
+    setprop vendor.fingerprint.aidl.support 1
+    setprop persist.sys.block.fingerprint false
+    setprop persist.vendor.fingerprint.sensor_type optical
+    setprop persist.vendor.fingerprint.optical.iconlocation 263
+    setprop persist.vendor.fingerprint.optical.iconsize 238
 fi

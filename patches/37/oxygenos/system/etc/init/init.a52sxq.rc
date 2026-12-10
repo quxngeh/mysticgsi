@@ -1,0 +1,38 @@
+on post-fs-data && property:ro.product.vendor.device=a52sxq
+    chown system system /sys/class/power_supply/battery/batt_full_capacity
+    chmod 0664 /sys/class/power_supply/battery/batt_full_capacity
+    mount none /system/bin/netbpfload_a52sxq /apex/com.android.tethering/bin/netbpfload bind
+    mount none /system/lib64/libnetd_updatable_a52sxq.so /apex/com.android.tethering/lib64/libnetd_updatable.so bind
+    mount none /system/lib64/libservice-connectivity_a52sxq.so /apex/com.android.tethering/lib64/libservice-connectivity.so bind
+    mount none /system/etc/a52sxq/display_id_4630947232161729154.xml /vendor/etc/displayconfig/display_id_4630947232161729154.xml bind
+    mount none /system/etc/a52sxq/powerhint_a52sxq.json /vendor/etc/powerhint.json bind
+    mount none /system/etc/a52sxq/sec_touchscreen.kl /vendor/usr/keylayout/sec_touchscreen.kl bind
+    exec u:r:a52sxq_init:s0 root root -- /system/bin/sh /system/bin/a52sxq-fod-setup.sh
+    wait /dev/block/by-name/sec_efs
+    mount ext4 /dev/block/by-name/sec_efs /efs ro nosuid nodev noatime noload
+    start a52sxq_wifi_fix
+
+service a52sxq_wifi_fix /system/bin/sh /system/bin/a52sxq-wifi-fix.sh
+    class core
+    user root
+    group root
+    seclabel u:r:a52sxq_init:s0
+    disabled
+    oneshot
+
+service a52sxq_boot_setup /system/bin/sh /system/bin/a52sxq-boot-setup.sh
+    class late_start
+    user root
+    group root
+    seclabel u:r:a52sxq_init:s0
+    disabled
+    oneshot
+
+on property:sys.boot_completed=1 && property:ro.product.vendor.device=a52sxq
+    # Screen-off gestures: ColorOS sets these through the OnePlus touch HAL,
+    # which PixelOS vendor lacks. 3 = single tap (KEY_F4, shows the AOD) +
+    # double tap; writing it resets the independent mask, so restore
+    # double tap (2) afterwards.
+    write /proc/touchpanel/double_tap_enable 3
+    write /proc/touchpanel/double_tap_enable_indep 2
+    start a52sxq_boot_setup

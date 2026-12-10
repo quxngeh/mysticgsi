@@ -196,10 +196,14 @@ def patch_selinux(ctx: PatchContext) -> None:
             )
 
     if system_ext:
-        fsops.drop_lines(
-            os.path.join(system_ext, "etc/selinux/system_ext_sepolicy.cil"),
-            "genfscon",
-        )
+        for sepolicy_cil in (
+            "system_ext_sepolicy.cil",
+            "system_ext_sepolicy_debug.cil",
+        ):
+            fsops.drop_lines(
+                os.path.join(system_ext, "etc/selinux", sepolicy_cil),
+                "genfscon",
+            )
 
     # Enables logcat.
     fsops.sub_lines(

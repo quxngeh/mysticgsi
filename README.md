@@ -1,5 +1,7 @@
 # MysticGSI
 
+> **For the direct ColorOS 17 → Samsung Galaxy A52s 5G (`a52sxq`) TWRP port pipeline, see [README_A52SXQ.md](README_A52SXQ.md).**
+
 A tool to build a GSI (Generic System Image) from stock Android firmware.
 
 Supported firmware: 

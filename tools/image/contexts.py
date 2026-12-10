@@ -42,6 +42,17 @@ EXTRA_FILE_CONTEXTS: List[str] = [
     r"/tombstones             u:object_r:rootfs:s0",
     r"/factory                u:object_r:rootfs:s0",
     r"/logdata                u:object_r:rootfs:s0",
+    r"/system/bin/netbpfload_a52sxq     u:object_r:bpfloader_exec:s0",
+    r"/system/bin/netbpfload_laurel     u:object_r:bpfloader_exec:s0",
+    # Bind-mounted over /vendor/etc/powerhint.json; hal_power_default may
+    # only read vendor_configs_file, not system_file.
+    r"/system/etc/a52sxq/powerhint_a52sxq\.json  u:object_r:vendor_configs_file:s0",
+    # Bind-mounted over /vendor/lib64/libdrm.so and mapped by the composer
+    # (a vendor domain that may not execute system_file).
+    r"/system/etc/a52sxq/libdrm_fod\.so  u:object_r:same_process_hal_file:s0",
+    # Bind-mounted over /vendor/usr/keylayout/sec_touchscreen.kl (adds the
+    # screen-off single-tap key, KEY_F4); read by inputflinger.
+    r"/system/etc/a52sxq/sec_touchscreen\.kl  u:object_r:vendor_keylayout_file:s0",
     r"/oneplus(/.*)?          u:object_r:rootfs:s0",
     r"/addon.d                u:object_r:rootfs:s0",
     r"/op_odm                 u:object_r:rootfs:s0",
@@ -183,6 +194,25 @@ def _literal_spec(path: str) -> str:
     return "".join(out)
 
 
+def _expand_alternation_rules(contexts: List[str]) -> List[str]:
+    """Expand leading path alternations into explicit file_contexts rules.
+
+    libselinux longest-literal-stem matching does not treat a regex group
+    such as /(system|system_ext)/bin/foo as separate literal stems. Expanding
+    those groups keeps partition-prefixed service rules more specific than
+    broad rules like /system(/.*)?.
+    """
+    expanded: List[str] = []
+    for line in contexts:
+        match = re.match(r"^/\(([^()]*\|[^()]*)\)(.*)$", line)
+        if not match:
+            expanded.append(line)
+            continue
+        alternatives, suffix = match.groups()
+        expanded.extend(f"/{alternative}{suffix}" for alternative in alternatives.split("|"))
+    return expanded
+
+
 def _stock_label_gaps(
     system_dir: str,
     contexts: List[str],
@@ -234,6 +264,7 @@ def prepare_file_contexts(
 
     if not contexts:
         return None
+    contexts = _expand_alternation_rules(contexts)
     if stock_labels:
         contexts += _stock_label_gaps(
             system_dir, contexts, stock_labels, mount_point

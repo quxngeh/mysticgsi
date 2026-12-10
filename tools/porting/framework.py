@@ -21,7 +21,7 @@ def edit_framework(
     edit: Callable[[str], bool],
     *,
     no_debug_info: bool = False,
-) -> None:
+) -> bool:
     path = os.path.abspath(path)
     framework = os.path.basename(path)
     with tempfile.TemporaryDirectory(
@@ -32,7 +32,7 @@ def edit_framework(
         if apktool("d", "-f", *options, "-o", out_dir, path) != 0:
             raise RuntimeError(f"apktool failed to decode {framework}")
         if not edit(out_dir):
-            return
+            return False
 
         rebuilt = os.path.join(staging, framework)
         if apktool("b", "-o", rebuilt, cwd=out_dir) != 0:
@@ -41,6 +41,7 @@ def edit_framework(
             raise RuntimeError(f"apktool produced no {framework}")
         os.chmod(rebuilt, os.stat(path).st_mode & 0o7777)
         os.replace(rebuilt, path)
+        return True
 
 
 def apply_framework_patches(

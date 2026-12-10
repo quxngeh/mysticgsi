@@ -102,10 +102,11 @@ def detect_rom_type(ctx: PatchContext) -> None:
     ):
         oplus_types = {
             "oppo": "coloros",
+            "oplus": "coloros",
             "realme": "realmeui",
             "oneplus": "oxygenos",
         }
-        for brand in ("oppo", "realme", "oneplus"):
+        for brand in ("oppo", "oplus", "realme", "oneplus"):
             if brand in brands:
                 ctx.rom_type = oplus_types[brand]
                 return

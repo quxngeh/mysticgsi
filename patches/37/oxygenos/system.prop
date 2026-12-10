@@ -28,3 +28,75 @@ ro.boostcodecallocate.enable=0
 ro.audio.setux.disable=true
 ro.oplus.audio.support.stepless_volume=false
 ro.oplus.audio.aidl_volume=false
+
+# Kernel 5.4 BPF compatibility (e.g. Samsung SM-A528B / a52sxq)
+ro.bpf.kver_override=5.10.239
+
+# Enable Qualcomm hardware Codec2 (fixes hardware video decode & 60fps live wallpapers)
+debug.stagefright.ccodec=4
+
+# SurfaceFlinger 120Hz duration-based VSync scheduling & ADPF CPU hints
+debug.sf.hwc.min.duration=1700000
+debug.sf.enable_adpf_cpu_hint=true
+ro.surface_flinger.use_adpf_cpu_hint=true
+debug.sf.predict_hwc_composition_strategy=1
+debug.sf.treat_170m_as_sRGB=1
+debug.sf.oplus_display_trace.enable=0
+debug.renderengine.backend=skiaglthreaded
+# Fixed 120 Hz: no content-detection frame-rate overrides or idle/touch
+# down-switch timers (constant 60<->120 mode flips caused missed frames).
+# NOTE: duration-based phase offsets are intentionally NOT set here —
+# Samsung's vendor build.prop already provides the full duration-based
+# config, and duplicating those keys with different values conflicts with it.
+ro.surface_flinger.enable_frame_rate_override=false
+ro.surface_flinger.use_content_detection_for_refresh_rate=false
+ro.surface_flinger.set_idle_timer_ms=0
+ro.surface_flinger.set_touch_timer_ms=0
+debug.sf.auto_latch_unsignaled=1
+
+# ART system_server native AOT (patched services.jar / oplus-services.jar) & faster app launch
+dalvik.vm.systemservercompilerfilter=speed
+dalvik.vm.dex2oat-threads=6
+dalvik.vm.usap_pool_enabled=true
+
+# Enable Android AIDL Fingerprint HAL (Samsung ET713 optical UDFPS on a52sxq)
+vendor.fingerprint.aidl.support=1
+persist.sys.block.fingerprint=false
+persist.vendor.fingerprint.sensor_type=optical
+persist.vendor.fingerprint.optical.iconlocation=263
+persist.vendor.fingerprint.optical.iconsize=238
+
+# Lighter Kawase blur caching (keeps glass blur on without Adreno 642L frame drops)
+debug.renderengine.blur_algorithm=kawase
+debug.renderengine.blur_cache=1
+persist.renderengine.shader_disk_cache=1
+debug.backdrop.blur.cache.enable=1
+debug.backdrop.blur.cache.frames=3
+debug.sf.unidraw.blur_throttle_ms=16
+
+# Enable ParanoidSense face unlock service (co.aospa.sense on a52sxq)
+ro.face.sense_service=true
+
+# Efficiency & log-spam reduction (cuts ~1000 lines/s AudioBoost/A2DP spam & redundant Oplus daemons)
+persist.log.tag.AudioBoost=S
+persist.log.tag.AudioTrackExtImpl=S
+persist.log.tag.bluetooth-a2dp-aidl=W
+persist.log.tag.OplusBatteryService=S
+# USB: boot with adb only so ffs.adb binds immediately without blocking on
+# MtpService opening /dev/usb-ffs/mtp/ep0 (essential during early/enforcing
+# bringup); ColorOS's USB picker can switch to mtp,adb or ptp,adb once booted.
+persist.sys.usb.config=adb
+persist.log.tag.HoraeHelper=S
+persist.log.tag.OplusGpuMinidump=S
+persist.log.tag.Osense-BaseDecisionMaker=W
+persist.sys.midasd.enable=0
+persist.sys.horae.enable=0
+sys.oplus.minidump=off
+persist.bluetooth.snooplogfilter.profiles.a2dp.enabled=false
+
+# Tier 1 + Tier 2 safe performance & HAL log cleanup
+ro.hwui.texture_cache_size=96
+ro.hwui.layer_cache_size=64
+persist.oplus.display.vrr=0
+persist.log.tag.DmtpClient=S
+persist.log.tag.PerformanceManager=S
