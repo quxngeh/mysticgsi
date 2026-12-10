@@ -114,3 +114,76 @@ done
 for pkg in com.coloros.assistantscreen com.baidu.input_oppo com.heytap.mcs com.nearme.instant.card com.oppo.instant.local.service com.coloros.regservice com.oppo.ctautoregist com.heytap.quicksearchbox com.oplus.metis com.oplus.deepthinker com.heytap.health com.finshell.wallet com.oplus.keyboard andes.oplus.documentsreader com.heytap.reader com.sohu.inputmethod.sogouoem com.oplus.consumerIRApp; do
     pm disable-user --user 0 $pkg 2>/dev/null || true
 done
+
+# UMS (com.oplus.pantanal.ums) must stay enabled: it serves Live Alerts and
+# the lock screen "Add widget" card list. Older builds disabled it here, and
+# that state survives reflashing in /data, so turn it back on.
+pm enable com.oplus.pantanal.ums 2>/dev/null || true
+
+# Software update (com.oplus.ota) cannot update this port. Removing the app
+# also removes the ColorOS version card in About device, because Settings only
+# shows that card while com.oplus.ota is installed and enabled. So the package
+# stays enabled and every one of its components is disabled: the card stays,
+# tapping it does nothing, and the updater never runs. The marker keeps this
+# to one pass per install; bump its value if the component list changes.
+if [ "$(settings get global a52sxq_ota_components_off 2>/dev/null)" != "1" ] \
+    && pm path com.oplus.ota >/dev/null 2>&1; then
+    ota_failed=0
+    for comp in \
+        androidx.core.content.FileProvider \
+        androidx.startup.InitializationProvider \
+        com.customer.feedback.sdk.activity.FeedbackActivity \
+        com.google.android.datatransport.runtime.backends.TransportBackendDiscovery \
+        com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver \
+        com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService \
+        com.google.android.gms.common.api.GoogleApiActivity \
+        com.heytap.usercenter.accountsdk.utils.UCAccountSDKInitProvider \
+        com.heytap.usercenter.accountsdk.utils.app.UserCenterOperateReceiver \
+        com.oplus.drs.core.component.DrsChannelProvider \
+        com.oplus.drs.core.component.DrsChannelService \
+        com.oplus.drs.core.schduler.UploadJobService \
+        com.oplus.drs.rom.sdk.comm.provider.StandaloneTrackProvider \
+        com.oplus.ota.amapi.OtaAmapiNotificationReceiverService \
+        com.oplus.ota.backuprestore.OtaBRPluginService \
+        com.oplus.ota.compatibility.CompatibilityService \
+        com.oplus.ota.db.OTAExportUiProvider \
+        com.oplus.ota.db.OTAProvider \
+        com.oplus.ota.download.AutoDownloadJobService \
+        com.oplus.ota.enterprise.EnterpriseJobService \
+        com.oplus.ota.enterprise.EnterpriseOTAService \
+        com.oplus.ota.enterprise.db.EnterpriseContentProvider \
+        com.oplus.ota.enterprise.download.EnterpriseDownloadService \
+        com.oplus.ota.push.OtaPushService \
+        com.oplus.ota.receiver.OtaNotificationReceiver \
+        com.oplus.ota.service.OTAService \
+        com.oplus.ota.strategy.ConnectivityJobService \
+        com.oplus.ota.strategy.StrategyReceiver \
+        com.oplus.ota.strategy.UpgradeInviteReceiver \
+        com.oplus.ota.util.OTAEnhancedSwitchProvider \
+        com.oplus.ota.util.OTASearchIndexablesProvider \
+        com.oplus.ota.util.OTASettingsEnhancedNightSwitchVisibilityProvider \
+        com.oplus.ota.util.OTASettingsEnhancedSwitchVisibilityProvider \
+        com.oplus.otaui.activity.AgreementActivity \
+        com.oplus.otaui.activity.AppointmentActivity \
+        com.oplus.otaui.activity.ContributorsListActivity \
+        com.oplus.otaui.activity.DescriptionActivity \
+        com.oplus.otaui.activity.EntryActivity \
+        com.oplus.otaui.activity.OpexUpdateActivity \
+        com.oplus.otaui.activity.OtaFeatureSelectActivity \
+        com.oplus.otaui.activity.OtaFeedbackActivity \
+        com.oplus.otaui.activity.OtaInstallCheckActivity \
+        com.oplus.otaui.activity.RouterActivity \
+        com.oplus.otaui.activity.UpgradeInviteActivity \
+        com.oplus.otaui.enterprise.ui.EnterpriseDownloadActivity \
+        com.oplus.otaui.enterprise.ui.EnterpriseEntryActivity \
+        com.oplus.otaui.enterprise.ui.LegalActivity \
+        com.oplus.otaui.enterprise.ui.PackageInfoActivity \
+        com.oplus.otaui.questionnaire.QuestionnaireEntryActivity \
+        com.platform.usercenter.account.ams.provider.AcAccountBaseSdkInitProvider \
+        com.platform.usercenter.account.ams.provider.AcAccountSdkInitProvider; do
+        pm disable "com.oplus.ota/$comp" >/dev/null 2>&1 || ota_failed=1
+    done
+    am force-stop com.oplus.ota 2>/dev/null || true
+    # Retry next boot if PackageManager refused any of them.
+    [ "$ota_failed" = 0 ] && settings put global a52sxq_ota_components_off 1
+fi

@@ -2588,7 +2588,7 @@ def test_a52sxq_apply_patches_layout(tmp_path, monkeypatch):
         "_fix_oplus_opex_avbkey",
         "_apply_a52sxq_device_info",
     ):
-        monkeypatch.setattr(oplus, name, lambda ctx: None)
+        monkeypatch.setattr(oplus, name, lambda ctx, **_: None)
 
     # record the boot-critical wiring without executing the real patchers
     from tools.porting import binary, pipeline
@@ -3343,6 +3343,67 @@ def test_patch_performance_manager_stub(tmp_path):
     )
 
 
+def test_patch_a52sxq_cryptoeng_installs_service_and_hook(tmp_path):
+    from tools.porting.vendors.oplus import (
+        _A52SXQ_CRYPTOENG_SMALI_DIR,
+        _patch_a52sxq_cryptoeng,
+    )
+
+    out_dir = tmp_path / "out"
+    display = out_dir / "smali_classes2/com/android/server/display"
+    display.mkdir(parents=True)
+    dms = display / "DisplayManagerServiceExtImpl.smali"
+    dms.write_text(
+        ".class public Lcom/android/server/display/DisplayManagerServiceExtImpl;\n"
+        ".super Ljava/lang/Object;\n"
+        "\n"
+        ".method public constructor <init>(Ljava/lang/Object;)V\n"
+        "    .locals 2\n"
+        "\n"
+        "    invoke-direct {p0}, Ljava/lang/Object;-><init>()V\n"
+        "\n"
+        "    return-void\n"
+        ".end method\n"
+    )
+
+    assert _patch_a52sxq_cryptoeng(str(out_dir)) is True
+
+    svc = (
+        out_dir
+        / "smali_classes2/com/android/server/a52sxq/A52sxqCryptoengService.smali"
+    )
+    assert svc.is_file(), "classes go into the same dex as the hook site"
+    smali = svc.read_text()
+    assert "vendor.oplus.hardware.cryptoeng.ICryptoeng" in smali
+    assert "/data/system/a52sxq_privacy_pwd.bin" in smali
+    assert "markVintfStability" not in smali, (
+        "an undeclared VINTF binder would be refused by servicemanager"
+    )
+    assert (
+        out_dir / "smali_classes2/com/android/server/a52sxq/"
+        "A52sxqCryptoengService$Slot.smali"
+    ).is_file()
+
+    text = dms.read_text()
+    super_pos = text.index("invoke-direct {p0}, Ljava/lang/Object;-><init>()V")
+    hook_pos = text.index("A52sxqCryptoengService;->register()V")
+    assert super_pos < hook_pos < text.index("return-void")
+
+    assert _patch_a52sxq_cryptoeng(str(out_dir)) is False, "must be idempotent"
+
+    src = os.path.join(
+        _A52SXQ_CRYPTOENG_SMALI_DIR,
+        "..",
+        "src",
+        "com",
+        "android",
+        "server",
+        "a52sxq",
+        "A52sxqCryptoengService.java",
+    )
+    assert os.path.isfile(src), "keep the Java source next to the smali"
+
+
 def test_patch_a52sxq_display_panel_feature_stub(tmp_path):
     from tools.porting.vendors.oplus import (
         _patch_a52sxq_display_panel_feature_stub,
@@ -4033,6 +4094,10 @@ def test_a52sxq_selinux_enforcing_mac_permissions_and_cil(tmp_path):
         "vendor.oplus.hardware.displaypanelfeature.IDisplayPanelFeature/default "
         "u:object_r:a52sxq_displaypanelfeature_service:s0" in svc
     )
+    assert (
+        "vendor.oplus.hardware.cryptoeng.ICryptoeng/default "
+        "u:object_r:a52sxq_cryptoeng_service:s0" in svc
+    )
 
     for cil_name in (
         "system_ext_sepolicy.cil",
@@ -4041,6 +4106,15 @@ def test_a52sxq_selinux_enforcing_mac_permissions_and_cil(tmp_path):
         cil = (se_selinux / cil_name).read_text()
         assert "; a52sxq enforcing sepolicy" in cil
         assert "(type a52sxq_displaypanelfeature_service)" in cil
+        assert "(type a52sxq_cryptoeng_service)" in cil
+        assert (
+            "(allow system_server a52sxq_cryptoeng_service "
+            "(service_manager (add find)))" in cil
+        )
+        assert (
+            "(allow system_app a52sxq_cryptoeng_service "
+            "(service_manager (find)))" in cil
+        )
         assert "(type a52sxq_init)" in cil
         assert "(typepermissive a52sxq_init)" in cil
         assert (
@@ -5131,9 +5205,82 @@ def test_surfaceflinger_generic_metadata_writer_patched():
     assert f'"{orig}",\n        "{patched}",' in oplus
 
 
+def test_patch_version_label_hooks_system_properties_get(tmp_path):
+    from tools.porting.vendors import oplus
+
+    os_dir = tmp_path / "smali_classes3" / "android" / "os"
+    os_dir.mkdir(parents=True)
+    props = os_dir / "SystemProperties.smali"
+    body = ""
+    for params, regs in (
+        ("Ljava/lang/String;", "{p0}"),
+        ("Ljava/lang/String;Ljava/lang/String;", "{p0, p1}"),
+    ):
+        body += (
+            f".method public static whitelist get({params})Ljava/lang/String;\n"
+            "    .locals 1\n"
+            "    .annotation runtime Landroid/annotation/SystemApi;\n"
+            "    .end annotation\n\n"
+            f"    invoke-static {regs}, Landroid/os/SystemProperties;->native_get"
+            f"({params})Ljava/lang/String;\n\n"
+            "    move-result-object v0\n\n"
+            "    return-object v0\n"
+            ".end method\n\n"
+        )
+    props.write_text(".class public Landroid/os/SystemProperties;\n\n" + body)
+
+    assert oplus._patch_version_label(str(tmp_path), " | quxng")
+    text = props.read_text()
+    assert text.count("Landroid/os/PortVersionLabel;->apply(") == 2
+    assert text.count("move-result-object v0\n\n    return-object v0") == 2
+    helper = (os_dir / "PortVersionLabel.smali").read_text()
+    assert '"ro.build.version.oplusrom.display"' in helper
+    assert '"com.android.settings"' in helper
+    assert '" | quxng"' in helper
+    assert "ActivityThread;->currentPackageName()" in helper
+    assert not oplus._patch_version_label(str(tmp_path), " | quxng")
+    with pytest.raises(ValueError):
+        oplus._version_label_smali('bad"label')
+
+    port = Path(__file__).resolve().parents[1] / "tools/a52sxq_port.py"
+    port_text = port.read_text()
+    assert 'A52SXQ_VERSION_LABEL = " | quxng"' in port_text
+    assert "version_label=A52SXQ_VERSION_LABEL" in port_text
+
+
+def test_a52sxq_boot_setup_neuters_ota_but_keeps_version_card():
+    root = Path(__file__).resolve().parents[1]
+    script = (
+        root / "patches/37/oxygenos/system/bin/a52sxq-boot-setup.sh"
+    ).read_text()
+    # Settings hides the ColorOS version card unless com.oplus.ota is
+    # installed and enabled, so the package must stay; only its components go.
+    assert 'pm disable "com.oplus.ota/$comp"' in script
+    assert "com.oplus.otaui.activity.EntryActivity" in script
+    assert "com.oplus.ota.service.OTAService" in script
+    assert "a52sxq_ota_components_off" in script
+    assert 'ota_failed=1' in script
+    for line in script.splitlines():
+        if "com.oplus.ota" in line and ("disable-user" in line or "uninstall" in line):
+            raise AssertionError(line)
+    debloat = script[script.index("for pkg in com.coloros.assistantscreen"):]
+    assert "com.oplus.ota " not in debloat[: debloat.index("done")]
+    port = (root / "tools/a52sxq_port.py").read_text()
+    assert "system_ext/app/OTA" not in port
+
+
 def test_a52sxq_boot_setup_keeps_live_alerts_engine():
     script = (
         Path(__file__).resolve().parents[1]
         / "patches/37/oxygenos/system/bin/a52sxq-boot-setup.sh"
     ).read_text()
-    assert "com.oplus.pantanal.ums" not in script
+    # UMS serves Live Alerts and the lock screen widget list: never disable it,
+    # and re-enable it for phones upgraded from builds that did.
+    disable_lines = [
+        line for line in script.splitlines() if "disable" in line
+    ]
+    assert not any("com.oplus.pantanal.ums" in line for line in disable_lines)
+    debloat = script[script.index("for pkg in com.coloros.assistantscreen"):]
+    debloat = debloat[: debloat.index("done")]
+    assert "com.oplus.pantanal.ums" not in debloat
+    assert "pm enable com.oplus.pantanal.ums" in script

@@ -7783,6 +7783,86 @@ def _patch_a52sxq_display_panel_feature_stub(out_dir: str) -> bool:
     return changed
 
 
+_A52SXQ_CRYPTOENG_SMALI_DIR = os.path.join(
+    os.path.dirname(__file__), "a52sxq_cryptoeng", "smali"
+)
+_A52SXQ_CRYPTOENG_REGISTER = (
+    "    invoke-static {}, Lcom/android/server/a52sxq/"
+    "A52sxqCryptoengService;->register()V\n"
+)
+
+
+def _patch_a52sxq_cryptoeng(out_dir: str) -> bool:
+    """Install the software cryptoeng service into oplus-services.jar.
+
+    ColorOS keeps the privacy password (app lock, hidden apps, Private Safe)
+    in RPMB through vendor.oplus.hardware.cryptoeng.ICryptoeng, which the
+    a52sxq vendor does not have. A52sxqCryptoengService (Java source and
+    build.sh in a52sxq_cryptoeng/) answers the PMS commands from
+    /data/system; system_server registers it once, from the same
+    DisplayManagerServiceExtImpl constructor as the display panel stub.
+    """
+    dms_ext = _find_smali(
+        out_dir,
+        os.path.join(
+            "com",
+            "android",
+            "server",
+            "display",
+            "DisplayManagerServiceExtImpl.smali",
+        ),
+    )
+    if not dms_ext or not os.path.isdir(_A52SXQ_CRYPTOENG_SMALI_DIR):
+        return False
+
+    # Same dex as the hook site, as for the panel stub.
+    rel = os.path.relpath(dms_ext, out_dir)
+    smali_root = os.path.join(out_dir, rel.split(os.sep, 1)[0])
+
+    changed = False
+    for dirpath, _, files in os.walk(_A52SXQ_CRYPTOENG_SMALI_DIR):
+        for name in files:
+            if not name.endswith(".smali"):
+                continue
+            src = os.path.join(dirpath, name)
+            dst = os.path.join(
+                smali_root, os.path.relpath(src, _A52SXQ_CRYPTOENG_SMALI_DIR)
+            )
+            with open(src, "r") as f:
+                content = f.read()
+            if os.path.isfile(dst):
+                with open(dst, "r") as f:
+                    if f.read() == content:
+                        continue
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(dst, "w") as f:
+                f.write(content)
+            changed = True
+
+    with open(dms_ext, "r") as f:
+        text = f.read()
+    if "A52sxqCryptoengService;->register()V" not in text:
+        ctor_start = text.find(
+            ".method public constructor <init>(Ljava/lang/Object;)V"
+        )
+        anchor = "    invoke-direct {p0}, Ljava/lang/Object;-><init>()V\n"
+        pos = text.find(anchor, ctor_start) if ctor_start != -1 else -1
+        end = text.find("\n.end method", ctor_start)
+        if pos != -1 and (end == -1 or pos < end):
+            insert_at = pos + len(anchor)
+            text = (
+                text[:insert_at]
+                + "\n"
+                + _A52SXQ_CRYPTOENG_REGISTER
+                + text[insert_at:]
+            )
+            with open(dms_ext, "w") as f:
+                f.write(text)
+            changed = True
+
+    return changed
+
+
 def _install_a52sxq_vintf_manifest(ctx: PatchContext) -> None:
     system_ext = ctx.partition_dirs.get("system_ext")
     if not system_ext:
@@ -7861,6 +7941,14 @@ _A52SXQ_ENFORCING_CIL = """\
 (typeattributeset system_api_service (a52sxq_displaypanelfeature_service))
 (allow system_server a52sxq_displaypanelfeature_service (service_manager (add find)))
 (allow domain a52sxq_displaypanelfeature_service (service_manager (find)))
+(type a52sxq_cryptoeng_service)
+(roletype object_r a52sxq_cryptoeng_service)
+(typeattributeset service_manager_type (a52sxq_cryptoeng_service))
+(typeattributeset system_api_service (a52sxq_cryptoeng_service))
+(allow system_server a52sxq_cryptoeng_service (service_manager (add find)))
+(allow system_app a52sxq_cryptoeng_service (service_manager (find)))
+(allow platform_app a52sxq_cryptoeng_service (service_manager (find)))
+(allow priv_app a52sxq_cryptoeng_service (service_manager (find)))
 (type a52sxq_init)
 (roletype object_r a52sxq_init)
 (typeattributeset domain (a52sxq_init))
@@ -8006,22 +8094,35 @@ def _patch_a52sxq_selinux_enforcing(
     svc_ctx_path = os.path.join(
         system_ext, "etc", "selinux", "system_ext_service_contexts"
     )
-    svc_line = (
-        "vendor.oplus.hardware.displaypanelfeature.IDisplayPanelFeature/default "
-        "u:object_r:a52sxq_displaypanelfeature_service:s0\n"
+    svc_lines = (
+        (
+            "a52sxq_displaypanelfeature_service",
+            "vendor.oplus.hardware.displaypanelfeature.IDisplayPanelFeature/default "
+            "u:object_r:a52sxq_displaypanelfeature_service:s0\n",
+        ),
+        # Software stand-in for the OnePlus cryptoeng TA (privacy password),
+        # registered by system_server; see a52sxq_cryptoeng/.
+        (
+            "a52sxq_cryptoeng_service",
+            "vendor.oplus.hardware.cryptoeng.ICryptoeng/default "
+            "u:object_r:a52sxq_cryptoeng_service:s0\n",
+        ),
     )
     if os.path.isfile(svc_ctx_path):
         with open(svc_ctx_path, "r", errors="surrogateescape") as f:
             text = f.read()
-        if "a52sxq_displaypanelfeature_service" not in text:
+        added = []
+        for label, svc_line in svc_lines:
+            if label in text:
+                continue
             if not text.endswith("\n"):
                 text += "\n"
             text += svc_line
+            added.append(label)
+        if added:
             with open(svc_ctx_path, "w", errors="surrogateescape") as f:
                 f.write(text)
-            ctx.log(
-                "system_ext_service_contexts: added displaypanelfeature service"
-            )
+            ctx.log(f"system_ext_service_contexts: added {', '.join(added)}")
 
     # 4. CIL rules in system_ext sepolicy (both release and debug variants).
     boot_avcs = ""
@@ -8422,6 +8523,129 @@ def _patch_oplus_refresh_rate_stub(out_dir: str) -> bool:
     return changed
 
 
+_OPLUSROM_DISPLAY_PROP = "ro.build.version.oplusrom.display"
+_VERSION_LABEL_CLASS = "Landroid/os/PortVersionLabel;"
+
+
+def _version_label_smali(suffix: str) -> str:
+    if '"' in suffix or "\\" in suffix or "\n" in suffix:
+        raise ValueError(f"unsupported version label suffix: {suffix!r}")
+    return f"""\
+.class public final {_VERSION_LABEL_CLASS}
+.super Ljava/lang/Object;
+.source "PortVersionLabel.java"
+
+
+# Appends the port tag to the ColorOS version, for Settings only. Other apps
+# parse {_OPLUSROM_DISPLAY_PROP} as a version, so they keep the real value.
+.method public static apply(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+    .registers 4
+
+    if-eqz p1, :keep
+
+    const-string v0, "{_OPLUSROM_DISPLAY_PROP}"
+
+    invoke-virtual {{v0, p0}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v0
+
+    if-eqz v0, :keep
+
+    invoke-virtual {{p1}}, Ljava/lang/String;->isEmpty()Z
+
+    move-result v0
+
+    if-nez v0, :keep
+
+    invoke-static {{}}, Landroid/app/ActivityThread;->currentPackageName()Ljava/lang/String;
+
+    move-result-object v0
+
+    const-string v1, "com.android.settings"
+
+    invoke-virtual {{v1, v0}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v0
+
+    if-eqz v0, :keep
+
+    const-string v0, "{suffix}"
+
+    invoke-virtual {{p1, v0}}, Ljava/lang/String;->endsWith(Ljava/lang/String;)Z
+
+    move-result v1
+
+    if-nez v1, :keep
+
+    invoke-virtual {{p1, v0}}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object v0
+
+    return-object v0
+
+    :keep
+    return-object p1
+.end method
+"""
+
+
+def _patch_version_label(out_dir: str, suffix: str) -> bool:
+    """Show "<ColorOS version><suffix>" in Settings (About device card).
+
+    Hooks SystemProperties.get() in framework.jar instead of rebuilding
+    Settings.apk, which is v3-signed only and would lose its platform
+    signature. The helper only rewrites ro.build.version.oplusrom.display, and
+    only inside the com.android.settings process.
+    """
+    props = _find_smali(
+        out_dir, os.path.join("android", "os", "SystemProperties.smali")
+    )
+    if not props:
+        return False
+    with open(props, "r") as f:
+        text = f.read()
+    helper_path = os.path.join(os.path.dirname(props), "PortVersionLabel.smali")
+    hook = (
+        f"    invoke-static {{p0, v0}}, {_VERSION_LABEL_CLASS}->apply("
+        "Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;\n\n"
+        "    move-result-object v0\n\n"
+    )
+    changed = False
+    for params, native in (
+        ("Ljava/lang/String;", "invoke-static {p0}"),
+        ("Ljava/lang/String;Ljava/lang/String;", "invoke-static {p0, p1}"),
+    ):
+        pat = re.compile(
+            r"(\.method public static [^\n]*get\(" + re.escape(params) + r"\)"
+            r"Ljava/lang/String;\n(?:(?!\.end method).)*?"
+            + re.escape(native)
+            + r", Landroid/os/SystemProperties;->native_get\([^\n]*\n\n"
+            r"    move-result-object v0\n\n)"
+            r"(    return-object v0\n)",
+            re.S,
+        )
+        match = pat.search(text)
+        if not match:
+            return False
+        if _VERSION_LABEL_CLASS in match.group(1):
+            continue
+        text = text[: match.end(1)] + hook + text[match.start(2) :]
+        changed = True
+    helper = _version_label_smali(suffix)
+    old_helper = None
+    if os.path.isfile(helper_path):
+        with open(helper_path, "r") as f:
+            old_helper = f.read()
+    if old_helper != helper:
+        with open(helper_path, "w") as f:
+            f.write(helper)
+        changed = True
+    if changed:
+        with open(props, "w") as f:
+            f.write(text)
+    return changed
+
+
 _A52SXQ_OSENSE_MEM_SCALE = 0.6
 
 
@@ -8559,7 +8783,9 @@ def _patch_a52sxq_noisy_services_and_logs(ctx: PatchContext) -> None:
     )
 
 
-def _patch_oos17_frameworks(ctx: PatchContext) -> None:
+def _patch_oos17_frameworks(
+    ctx: PatchContext, *, version_label: str | None = None
+) -> None:
     system = ctx.system_root()
     fw_dir = os.path.join(system, "framework")
     services_jar = os.path.join(fw_dir, "services.jar")
@@ -8608,6 +8834,10 @@ def _patch_oos17_frameworks(ctx: PatchContext) -> None:
         def edit_framework_jar(out_dir: str) -> bool:
             changed = _patch_performance_manager_stub(out_dir)
             changed = _patch_oplus_refresh_rate_stub(out_dir) or changed
+            if version_label:
+                changed = (
+                    _patch_version_label(out_dir, version_label) or changed
+                )
             return changed
 
         if edit_framework(
@@ -8629,6 +8859,7 @@ def _patch_oos17_frameworks(ctx: PatchContext) -> None:
             changed = (
                 _patch_a52sxq_display_panel_feature_stub(out_dir) or changed
             )
+            changed = _patch_a52sxq_cryptoeng(out_dir) or changed
 
             theia = _find_smali(
                 out_dir,

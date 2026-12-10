@@ -26,6 +26,8 @@ SUPER_SIZE = 10_643_046_400
 SUPER_GROUP = "samsung_dynamic_partitions"
 RESERVED_VENDOR_ODM_BYTES = 1_300_000_000
 MAX_SYSTEM_PRODUCT_BYTES = SUPER_SIZE - RESERVED_VENDOR_ODM_BYTES
+# Appended to the ColorOS version in Settings > About device.
+A52SXQ_VERSION_LABEL = " | quxng"
 
 A52SXQ_PARTITIONS = (
     "system",
@@ -462,7 +464,8 @@ def apply_a52sxq_patches(
 
     # 4. Verified framework + hardware patches (oplus.py, no reimplementation).
     log("Patching services.jar / oplus-services.jar (apktool, takes minutes)...")
-    oplus._patch_oos17_frameworks(ctx)
+    # Settings' About device card shows "17.0.1 | quxng" (framework hook).
+    oplus._patch_oos17_frameworks(ctx, version_label=A52SXQ_VERSION_LABEL)
     oplus._patch_surfaceflinger_hwc(ctx)
     oplus._patch_a52sxq_libui_fod_usage(ctx)
     oplus._patch_a52sxq_noisy_services_and_logs(ctx)
