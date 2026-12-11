@@ -5388,3 +5388,163 @@ def test_patch_a52sxq_face_camera_state_skips_face_unlock(tmp_path):
     assert "invoke-virtual {v0, p3}, Ljava/lang/String;->equals" in body
     assert "    .locals 4\n" in body
     assert _patch_a52sxq_face_camera_state(str(tmp_path)) is False
+
+
+def test_a52sxq_build_twrp_zip_bundle(tmp_path):
+    import re as _re
+    import zipfile as zf
+
+    from tools.a52sxq_port import build_twrp_zip
+
+    system_img = tmp_path / "system.img"
+    product_img = tmp_path / "product.img"
+    system_bytes = _write_fake_erofs(system_img)
+    product_img.write_bytes(b"\x01" * 512)
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    contents = {
+        "vendor": b"\x02" * 8192,
+        "odm": b"\x03" * 4096,
+        "boot": b"\x04" * 1000,
+        "vendor_boot": b"\x05" * 3000,
+        "vbmeta": b"\x06" * 64,
+    }
+    for part, data in contents.items():
+        (bundle / f"{part}.img").write_bytes(data)
+    (bundle / "notes.txt").write_text("ignored")
+    out = tmp_path / "out.zip"
+
+    build_twrp_zip(
+        str(system_img),
+        str(product_img),
+        str(out),
+        bundle_dir=str(bundle),
+        log=lambda m: None,
+    )
+
+    with zf.ZipFile(out) as z:
+        names = z.namelist()
+        sys_off = z.getinfo("images/system.img").header_offset
+        for part, data in contents.items():
+            assert z.read(f"images/{part}.img") == data
+            assert z.getinfo(f"images/{part}.img").header_offset < sys_off
+        assert "images/notes.txt" not in names
+        assert "images/dtbo.img" not in names
+        binary = z.read("META-INF/com/google/android/update-binary").decode()
+        info_text = z.read("build-info.txt").decode()
+
+    # logical partitions are resized inside super before system grows
+    assert "$LPTOOLS resize vendor 8192" in binary
+    assert "$LPTOOLS resize odm 4096" in binary
+    assert binary.index("resize vendor") < binary.index("resize system")
+    assert "of=/dev/block/mapper/vendor" in binary
+    # physical partitions written by-name, with a size guard
+    assert "DEV=/dev/block/by-name/vendor_boot" in binary
+    assert "-ge 3000" in binary
+    assert "by-name/dtbo" not in binary
+    assert "Keep the PixelOS 17" not in binary
+    assert "bundled vendor.img: 8192 bytes" in info_text
+
+    # system.img is still extractable byte-for-byte at the computed offset
+    off = int(_re.search(r"SYS_OFFSET_4K=(\d+)", binary).group(1)) * 4096
+    with open(out, "rb") as f:
+        f.seek(off)
+        assert f.read(len(system_bytes)) == system_bytes
+
+
+def test_a52sxq_build_twrp_zip_bundle_reserve_guard(tmp_path, monkeypatch):
+    import tools.a52sxq_port as port
+
+    system_img = tmp_path / "system.img"
+    product_img = tmp_path / "product.img"
+    _write_fake_erofs(system_img)
+    product_img.write_bytes(b"\x01" * 512)
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "vendor.img").write_bytes(b"\x02" * 8192)
+    monkeypatch.setattr(port, "RESERVED_VENDOR_ODM_BYTES", 4096)
+    with pytest.raises(RuntimeError, match="super reserve"):
+        port.build_twrp_zip(
+            str(system_img),
+            str(product_img),
+            str(tmp_path / "out.zip"),
+            bundle_dir=str(bundle),
+            log=lambda m: None,
+        )
+
+
+def test_a52sxq_update_binary_vbmeta_readonly_and_outfd():
+    from tools.a52sxq_port import render_update_binary
+
+    binary = render_update_binary(
+        8192, 4096, bundle={"vbmeta": 65536, "boot": 100663296}
+    )
+    # mksh cannot redirect to TWRP's OUTFD=31 with >&N
+    assert ">&$OUTFD" not in binary
+    assert "> /proc/self/fd/$OUTFD" in binary
+    # identical partitions are skipped, not rewritten
+    assert "boot already matches the bundled image, skipped" in binary
+    # vbmeta (write-protected LUN in recovery) warns instead of aborting
+    vb = binary[binary.index("by-name/vbmeta\n") :]
+    vb = vb[: vb.index("\nfi\n") + 4]
+    assert "WARNING: vbmeta is write-protected" in vb
+    assert 'abort "vbmeta.img write failed"' not in vb
+    assert 'abort "boot.img write failed"' in binary
+
+
+def test_a52sxq_repack_twrp_zip_reuses_images(tmp_path):
+    import zipfile as zf
+
+    from tools.a52sxq_port import build_twrp_zip, repack_twrp_zip
+
+    system_img = tmp_path / "system.img"
+    product_img = tmp_path / "product.img"
+    system_bytes = _write_fake_erofs(system_img)
+    product_img.write_bytes(b"\x01" * 512)
+    first = tmp_path / "first.zip"
+    build_twrp_zip(
+        str(system_img),
+        str(product_img),
+        str(first),
+        source_name="fw.zip",
+        extra_info={"display_id": "PKX110_TEST"},
+        log=lambda m: None,
+    )
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "dtbo.img").write_bytes(b"\x07" * 4096)
+    out = tmp_path / "repacked.zip"
+    repack_twrp_zip(
+        str(first),
+        str(out),
+        str(tmp_path / "work"),
+        bundle_dir=str(bundle),
+        log=lambda m: None,
+    )
+    assert not (tmp_path / "work").exists()
+    with zf.ZipFile(out) as z:
+        assert z.read("images/system.img") == system_bytes
+        assert z.read("images/product.img") == b"\x01" * 512
+        assert z.read("images/dtbo.img") == b"\x07" * 4096
+        info = z.read("build-info.txt").decode()
+        assert "source: fw.zip" in info
+        assert "display_id: PKX110_TEST" in info
+        assert "repacked_from: first.zip" in info
+        binary = z.read("META-INF/com/google/android/update-binary").decode()
+    import re as _re
+
+    off = int(_re.search(r"SYS_OFFSET_4K=(\d+)", binary).group(1)) * 4096
+    with open(out, "rb") as f:
+        f.seek(off)
+        assert f.read(len(system_bytes)) == system_bytes
+
+
+def test_a52sxq_main_repack_honours_output_path(tmp_path, monkeypatch):
+    import tools.a52sxq_port as port
+
+    seen = {}
+    monkeypatch.setattr(
+        port, "repack_twrp_zip", lambda src, out, *a, **k: seen.update(src=src, out=out)
+    )
+    assert port.main(["--repack-from", "old.zip", "new.zip", "--no-bundle"]) == 0
+    assert seen == {"src": "old.zip", "out": "new.zip"}

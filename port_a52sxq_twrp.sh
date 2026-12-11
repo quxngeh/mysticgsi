@@ -7,6 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 usage() {
     cat <<USAGE
 Usage: ./port_a52sxq_twrp.sh <firmware.zip|dir> [output_twrp.zip] [options]
+       ./port_a52sxq_twrp.sh --repack <old_port.zip> <output_twrp.zip> [--bundle <dir>|--no-bundle]
 
 Options:
   --fs erofs|ext4     system.img filesystem (default: erofs)
@@ -17,6 +18,11 @@ Options:
   --release           public build: ADB off by default, no debug props, no ADB key
   --no-aperture       skip bundling LineageOS Aperture camera
   --allow-oversize    bypass super budget check
+  --bundle <dir>      vendor/odm/boot/dtbo/vendor_boot/vbmeta(_system) images to
+                      flash as-is (default: a52sxq_stock/bundle when it exists)
+  --no-bundle         system/product only; keep the installed vendor/odm/boot
+  --repack <zip>      reuse system/product from an existing port zip; only the
+                      installer and bundled images are regenerated (minutes)
   -h, --help          show this help
 USAGE
 }
@@ -25,6 +31,7 @@ FS="erofs"
 WORK_DIR="./tmp/a52sxq_port"
 EXTRA_ARGS=()
 POSITIONAL=()
+REPACK=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -36,8 +43,16 @@ while [ $# -gt 0 ]; do
             WORK_DIR="$2"; shift 2 ;;
         --work-dir=*)
             WORK_DIR="${1#*=}"; shift ;;
-        --reuse-cache|--keep-work|--no-aperture|--allow-oversize|--release)
+        --reuse-cache|--keep-work|--no-aperture|--allow-oversize|--release|--no-bundle)
             EXTRA_ARGS+=("$1"); shift ;;
+        --bundle)
+            EXTRA_ARGS+=(--bundle "$2"); shift 2 ;;
+        --bundle=*)
+            EXTRA_ARGS+=(--bundle "${1#*=}"); shift ;;
+        --repack)
+            REPACK="$2"; shift 2 ;;
+        --repack=*)
+            REPACK="${1#*=}"; shift ;;
         --adb-pubkey)
             EXTRA_ARGS+=(--adb-pubkey "$2"); shift 2 ;;
         --adb-pubkey=*)
@@ -50,6 +65,21 @@ while [ $# -gt 0 ]; do
             POSITIONAL+=("$1"); shift ;;
     esac
 done
+
+if [ -n "$REPACK" ]; then
+    if [ ! -f "$REPACK" ] || [ "${#POSITIONAL[@]}" -ne 1 ]; then
+        usage
+        exit 1
+    fi
+    if [ -x "$SCRIPT_DIR/.venv/bin/python" ]; then
+        PYTHON="$SCRIPT_DIR/.venv/bin/python"
+    else
+        PYTHON="$(command -v python3)"
+    fi
+    cd "$SCRIPT_DIR"
+    exec "$PYTHON" tools/a52sxq_port.py --repack-from "$REPACK" "${POSITIONAL[0]}" \
+        --work-dir "$WORK_DIR" "${EXTRA_ARGS[@]}"
+fi
 
 if [ "${#POSITIONAL[@]}" -lt 1 ]; then
     usage

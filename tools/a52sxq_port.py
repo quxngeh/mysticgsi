@@ -26,6 +26,17 @@ SUPER_SIZE = 10_643_046_400
 SUPER_GROUP = "samsung_dynamic_partitions"
 RESERVED_VENDOR_ODM_BYTES = 1_300_000_000
 MAX_SYSTEM_PRODUCT_BYTES = SUPER_SIZE - RESERVED_VENDOR_ODM_BYTES
+# Optional --bundle images for a standalone zip, flashed byte-for-byte (never
+# patched). Logical ones live in super next to system/product.
+BUNDLE_LOGICAL = ("vendor", "odm")
+BUNDLE_PHYSICAL = ("boot", "dtbo", "vendor_boot", "vbmeta", "vbmeta_system")
+# vbmeta sits on a write-protected UFS LUN (sde) on a52sxq: recovery gets
+# EROFS even though blockdev --getro is 0. Only Odin/Download mode writes it.
+BUNDLE_RECOVERY_READONLY = ("vbmeta",)
+# Bundled by default when present (gitignored, dumped from the device).
+DEFAULT_BUNDLE_DIR = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "a52sxq_stock", "bundle")
+)
 # Appended to the ColorOS version in Settings > About device.
 A52SXQ_VERSION_LABEL = " | quxng"
 
@@ -934,6 +945,17 @@ def _load_labels(path: str | None):
         return json.load(f)
 
 
+def _physical_write_failure(part: str) -> str:
+    if part in BUNDLE_RECOVERY_READONLY:
+        return (
+            f'ui_print "WARNING: {part} is write-protected in recovery and '
+            f'differs from the bundled image."\n'
+            f'    ui_print "Flash images/{part}.img (verification disabled) '
+            f'with Odin before booting."'
+        )
+    return f'abort "{part}.img write failed"'
+
+
 def render_update_binary(
     system_size: int,
     product_size: int,
@@ -941,22 +963,70 @@ def render_update_binary(
     product_fs: str = "ext4",
     sys_offset_4k: int = 0,
     sys_size_4k: int = 0,
+    bundle: dict | None = None,
 ) -> str:
     """Renders the POSIX sh TWRP update-binary. Independently testable.
+
+    bundle maps partition name -> image size for --bundle images
+    (BUNDLE_LOGICAL in super, BUNDLE_PHYSICAL by-name). They are flashed
+    exactly as provided.
 
     system.img is dd'd straight out of the zip payload at a 4096-aligned
     offset because TWRP's toybox unzip cannot read >4 GiB ZIP64 entries.
     The offset/size constants are zero-padded to a fixed width so the length
     of this script never depends on the values (zip layout pre-computation
     depends on that)."""
+    bundle = bundle or {}
+    logical = [p for p in BUNDLE_LOGICAL if p in bundle]
+    physical = [p for p in BUNDLE_PHYSICAL if p in bundle]
+    bundle_resize = "".join(
+        f"""umount /{p} 2>/dev/null
+$LPTOOLS unmap {p} 2>/dev/null
+ui_print "Resizing {p} to {bundle[p]} bytes..."
+$LPTOOLS resize {p} {bundle[p]} || $LPTOOLS create {p} {bundle[p]} || abort "lptools resize/create {p} failed"
+"""
+        for p in logical
+    )
+    bundle_write = "".join(
+        f"""$LPTOOLS map {p} || abort "lptools map {p} failed"
+[ -b /dev/block/mapper/{p} ] || abort "/dev/block/mapper/{p} missing after map"
+ui_print "Writing bundled {p}.img..."
+unzip -p "$ZIPFILE" images/{p}.img | dd of=/dev/block/mapper/{p} bs=4M conv=fsync 2>/dev/null || abort "{p}.img write failed"
+"""
+        for p in logical
+    ) + "".join(
+        f"""DEV=/dev/block/by-name/{p}
+[ -b "$DEV" ] || abort "$DEV not found"
+PART_SIZE=$(blockdev --getsize64 "$DEV" 2>/dev/null)
+[ -z "$PART_SIZE" ] || [ "$PART_SIZE" -ge {bundle[p]} ] || abort "{p}.img ({bundle[p]} bytes) is larger than the {p} partition ($PART_SIZE)"
+NEW_SUM=$(unzip -p "$ZIPFILE" images/{p}.img | sha256sum | cut -d' ' -f1)
+CUR_SUM=$(head -c {bundle[p]} "$DEV" 2>/dev/null | sha256sum | cut -d' ' -f1)
+if [ "$NEW_SUM" = "$CUR_SUM" ]; then
+  ui_print "{p} already matches the bundled image, skipped"
+else
+  ui_print "Writing bundled {p}.img..."
+  if ! unzip -p "$ZIPFILE" images/{p}.img | dd of="$DEV" bs=4M conv=fsync 2>/dev/null; then
+    {_physical_write_failure(p)}
+  fi
+fi
+"""
+        for p in physical
+    )
+    if bundle:
+        done_msg = (
+            "Bundled partitions flashed: " + " ".join(logical + physical)
+        )
+    else:
+        done_msg = "Keep the PixelOS 17 vendor/odm/boot/dtbo/vendor_boot - untouched."
     return f"""#!/sbin/sh
 # ColorOS 17 -> a52sxq direct port installer (TWRP/OrangeFox)
 OUTFD=$2
 ZIPFILE=$3
 
 ui_print() {{
-  echo "ui_print $1" >&$OUTFD
-  echo "ui_print" >&$OUTFD
+  # TWRP passes OUTFD=31; mksh cannot redirect to fds above 9 with >&N.
+  echo "ui_print $1" > /proc/self/fd/$OUTFD
+  echo "ui_print" > /proc/self/fd/$OUTFD
 }}
 
 abort() {{
@@ -965,7 +1035,7 @@ abort() {{
 }}
 
 set_progress() {{
-  echo "set_progress $1" >&$OUTFD
+  echo "set_progress $1" > /proc/self/fd/$OUTFD
 }}
 
 SYSTEM_SIZE={system_size}
@@ -1017,7 +1087,7 @@ $LPTOOLS unmap product 2>/dev/null
 # super BEFORE system grows into it. vendor and odm stay 100% untouched.
 ui_print "Resizing product to $PRODUCT_SIZE bytes..."
 $LPTOOLS resize product $PRODUCT_SIZE || abort "lptools resize product failed"
-ui_print "Resizing system to $SYSTEM_SIZE bytes..."
+{bundle_resize}ui_print "Resizing system to $SYSTEM_SIZE bytes..."
 $LPTOOLS resize system $SYSTEM_SIZE || abort "lptools resize system failed"
 
 $LPTOOLS map system || abort "lptools map system failed"
@@ -1054,7 +1124,7 @@ PRODMAGIC=$(dd if="$PROD_DEV" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 |
 [ "$PRODMAGIC" = "53ef" ] || abort "product.img verification failed (ext4 magic=$PRODMAGIC)"
 ui_print "product.img verified on-device"
 
-set_progress 0.95
+{bundle_write}set_progress 0.95
 sync
 
 # Stale dex caches reference the previous ROM's framework.
@@ -1066,11 +1136,62 @@ fi
 set_progress 1.0
 ui_print " "
 ui_print "ColorOS 17 installed for a52sxq!"
-ui_print "Keep the PixelOS 17 vendor/odm/boot/dtbo/vendor_boot - untouched."
+ui_print "{done_msg}"
 ui_print "First install from another ROM: Format Data before rebooting!"
 ui_print " "
 exit 0
 """
+
+
+def repack_twrp_zip(
+    source_zip: str,
+    output_zip: str,
+    work_dir: str,
+    allow_oversize: bool = False,
+    bundle_dir: str | None = None,
+    log=default_log,
+) -> str:
+    """Rebuilds a port zip around the system/product images of an existing
+    one: fresh update-binary and bundle, no firmware extraction or patching."""
+    os.makedirs(work_dir, exist_ok=True)
+    meta = {}
+    with zipfile.ZipFile(source_zip) as z:
+        for line in z.read("build-info.txt").decode().splitlines():
+            key, sep, value = line.partition(": ")
+            if sep:
+                meta[key] = value
+        imgs = {}
+        for name in ("system", "product"):
+            dst = os.path.join(work_dir, f"{name}.img")
+            log(f"Extracting {name}.img from {source_zip}")
+            with z.open(f"images/{name}.img") as src, open(dst, "wb") as out:
+                shutil.copyfileobj(src, out, 16 << 20)
+            imgs[name] = dst
+    system_fs = meta.get("system.img", "(erofs)").split("(")[-1].split(")")[0]
+    product_fs = meta.get("product.img", "(ext4)").split("(")[-1].split(")")[0]
+    extra = {k: meta[k] for k in ("display_id", "fingerprint") if k in meta}
+    extra["repacked_from"] = os.path.basename(source_zip)
+    tmp_out = output_zip
+    if os.path.abspath(output_zip) == os.path.abspath(source_zip):
+        tmp_out = output_zip + ".repack.tmp"
+    try:
+        build_twrp_zip(
+            imgs["system"],
+            imgs["product"],
+            tmp_out,
+            system_fs=system_fs,
+            product_fs=product_fs,
+            source_name=meta.get("source", ""),
+            extra_info=extra,
+            allow_oversize=allow_oversize,
+            bundle_dir=bundle_dir,
+            log=log,
+        )
+        if tmp_out != output_zip:
+            os.replace(tmp_out, output_zip)
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+    return output_zip
 
 
 def build_twrp_zip(
@@ -1082,6 +1203,7 @@ def build_twrp_zip(
     source_name: str = "",
     extra_info: dict | None = None,
     allow_oversize: bool = False,
+    bundle_dir: str | None = None,
     log=default_log,
 ) -> str:
     """Packages the TWRP-flashable zip. images/system.img is ZIP_STORED
@@ -1093,6 +1215,24 @@ def build_twrp_zip(
         raise RuntimeError(
             "system+product exceed the super budget; refusing to package"
         )
+
+    bundle_imgs = {}
+    if bundle_dir:
+        for part in BUNDLE_LOGICAL + BUNDLE_PHYSICAL:
+            path = os.path.join(bundle_dir, f"{part}.img")
+            if os.path.isfile(path):
+                bundle_imgs[part] = path
+        if not bundle_imgs:
+            raise RuntimeError(f"--bundle: no partition images found in {bundle_dir}")
+        logical_bytes = sum(
+            os.path.getsize(bundle_imgs[p]) for p in BUNDLE_LOGICAL if p in bundle_imgs
+        )
+        if logical_bytes > RESERVED_VENDOR_ODM_BYTES and not allow_oversize:
+            raise RuntimeError(
+                f"bundled vendor+odm ({logical_bytes} bytes) exceed the "
+                f"{RESERVED_VENDOR_ODM_BYTES}-byte super reserve"
+            )
+    bundle_sizes = {p: os.path.getsize(path) for p, path in bundle_imgs.items()}
 
     if system_size % 4096:
         raise RuntimeError(
@@ -1114,6 +1254,10 @@ def build_twrp_zip(
         f"product.img: {product_size} bytes ({product_fs}) sha256={sha256(product_img)}",
         f"super: {SUPER_SIZE} bytes group={SUPER_GROUP}",
     ]
+    for part, path in bundle_imgs.items():
+        info_lines.append(
+            f"bundled {part}.img: {bundle_sizes[part]} bytes sha256={sha256(path)}"
+        )
     for key, value in (extra_info or {}).items():
         info_lines.append(f"{key}: {value}")
 
@@ -1138,13 +1282,15 @@ def build_twrp_zip(
 
     # update-binary length is constant for any values (fixed-width fields)
     probe_binary = render_update_binary(
-        system_size, product_size, system_fs, product_fs, 0, 0
+        system_size, product_size, system_fs, product_fs, 0, 0, bundle_sizes
     )
 
     pos = 0
     pos += 30 + len(name_updater) + len(updater_script)
     pos += 30 + len(name_info) + len(build_info)
     pos += 30 + len(name_product) + product_size
+    for part in bundle_imgs:
+        pos += 30 + len(f"images/{part}.img") + bundle_sizes[part]
     pos += 30 + len(name_binary) + len(probe_binary)
     pad_header = 30 + len(name_pad)
     sys_header = 30 + len(name_system) + 20  # zip64 extra for >4 GiB stored
@@ -1157,7 +1303,7 @@ def build_twrp_zip(
 
     update_binary = render_update_binary(
         system_size, product_size, system_fs, product_fs,
-        sys_offset_4k, sys_size_4k,
+        sys_offset_4k, sys_size_4k, bundle_sizes,
     )
     assert len(update_binary) == len(probe_binary), (
         "update-binary length must be independent of the offset values"
@@ -1173,6 +1319,8 @@ def build_twrp_zip(
         z.write(
             product_img, name_product, compress_type=zipfile.ZIP_STORED
         )
+        for part, path in bundle_imgs.items():
+            z.write(path, f"images/{part}.img", compress_type=zipfile.ZIP_STORED)
         z.writestr(
             name_binary, update_binary, compress_type=zipfile.ZIP_STORED
         )
@@ -1224,12 +1372,22 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description="Direct ColorOS 17 firmware-to-TWRP port for a52sxq"
     )
-    parser.add_argument("firmware", help="firmware zip or extracted directory")
+    parser.add_argument(
+        "firmware", nargs="?", help="firmware zip or extracted directory"
+    )
+    parser.add_argument(
+        "--repack-from",
+        default=None,
+        metavar="ZIP",
+        help="reuse system.img/product.img from an existing port zip and "
+        "only regenerate the installer + bundled images (no extract/patch); "
+        "positional argument is then just the output zip",
+    )
     parser.add_argument(
         "output",
         nargs="?",
-        default="coloros17-a52sxq-twrp.zip",
-        help="output TWRP zip",
+        default=None,
+        help="output TWRP zip (default: coloros17-a52sxq-twrp.zip)",
     )
     parser.add_argument("--fs", choices=("erofs", "ext4"), default="erofs")
     parser.add_argument("--work-dir", default="./tmp/a52sxq_port")
@@ -1238,6 +1396,19 @@ def main(argv=None) -> int:
     parser.add_argument("--adb-pubkey", default=None)
     parser.add_argument("--no-aperture", action="store_true")
     parser.add_argument("--allow-oversize", action="store_true")
+    parser.add_argument(
+        "--bundle",
+        default=None,
+        metavar="DIR",
+        help="vendor/odm/boot/dtbo/vendor_boot/vbmeta/vbmeta_system images "
+        "flashed byte-for-byte for a standalone zip (default: "
+        "a52sxq_stock/bundle when it exists)",
+    )
+    parser.add_argument(
+        "--no-bundle",
+        action="store_true",
+        help="system/product only; keep the installed vendor/odm/boot etc.",
+    )
     parser.add_argument(
         "--permissive",
         action="store_true",
@@ -1252,6 +1423,39 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.release and (args.adb_pubkey or args.permissive):
         parser.error("--release cannot be combined with --adb-pubkey or --permissive")
+    if args.no_bundle and args.bundle:
+        parser.error("--bundle and --no-bundle are mutually exclusive")
+    if args.bundle and not os.path.isdir(args.bundle):
+        parser.error(f"--bundle: {args.bundle} is not a directory")
+    if not args.bundle and not args.no_bundle:
+        if os.path.isdir(DEFAULT_BUNDLE_DIR):
+            args.bundle = DEFAULT_BUNDLE_DIR
+        else:
+            default_log(
+                f"No {DEFAULT_BUNDLE_DIR}: building without bundled "
+                "vendor/odm/boot images (installed ones are kept)"
+            )
+    if args.bundle:
+        default_log(f"Bundling partition images from {args.bundle}")
+
+    if args.repack_from:
+        # Positionals are "firmware output"; in repack mode only an output
+        # path is given, which argparse puts in `firmware`.
+        output = args.output or args.firmware
+        if not output:
+            parser.error("--repack-from needs an output zip path")
+        repack_twrp_zip(
+            args.repack_from,
+            output,
+            os.path.join(args.work_dir, "repack"),
+            allow_oversize=args.allow_oversize,
+            bundle_dir=args.bundle,
+        )
+        return 0
+    if not args.firmware:
+        parser.error("firmware is required (or use --repack-from)")
+    if not args.output:
+        args.output = "coloros17-a52sxq-twrp.zip"
 
     log = default_log
     partition_dirs, labels_root = extract_and_unpack(
@@ -1293,6 +1497,7 @@ def main(argv=None) -> int:
         source_name=os.path.basename(str(args.firmware)),
         extra_info=extra,
         allow_oversize=args.allow_oversize,
+        bundle_dir=args.bundle,
         log=log,
     )
     if not args.keep_work:
