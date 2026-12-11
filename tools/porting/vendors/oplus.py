@@ -1782,6 +1782,41 @@ def _install_a52sxq_ims_and_nfc(
         ctx.log("Installed AOSP Android 17 NfcNci for a52sxq")
 
 
+_MEGVII_SETPRIO_PROLOGUE = bytes.fromhex("f44fbea9fd7b01a9fd430091f303002a")
+_ARM64_MOV_W0_MINUS_10 = bytes.fromhex("20018012")
+_ARM64_MOV_W0_ZERO = bytes.fromhex("00008052")
+
+
+def _patch_megvii_thread_priority(data: bytes) -> bytes:
+    """Run the Megvii face workers at nice 0 instead of -10.
+
+    libMegviiUnlock passes -10 to its set-priority helper (gettid +
+    setpriority) for every mgu_detect / mgu_extract / mgu_compare worker. At
+    -10 the nine workers preempt SystemUI and the launcher, and because face
+    auth starts the moment the screen wakes they land right on top of the
+    AOD -> lock screen -> home animation. Face auth still starts immediately;
+    only its priority drops to that of a normal app thread.
+    """
+    out = bytearray(data)
+    matches = []
+    pos = data.find(_ARM64_MOV_W0_MINUS_10)
+    while pos != -1:
+        if pos % 4 == 0 and pos + 8 <= len(data):
+            insn = int.from_bytes(data[pos + 4 : pos + 8], "little")
+            # BL imm26, or B imm26 where the compiler made it a tail call
+            if insn >> 26 in (0b100101, 0b000101):
+                imm = insn & 0x3FFFFFF
+                if imm & 0x2000000:
+                    imm -= 1 << 26
+                target = pos + 4 + imm * 4
+                if data[target : target + 16] == _MEGVII_SETPRIO_PROLOGUE:
+                    matches.append(pos)
+        pos = data.find(_ARM64_MOV_W0_MINUS_10, pos + 1)
+    for pos in matches:
+        out[pos : pos + 4] = _ARM64_MOV_W0_ZERO
+    return bytes(out)
+
+
 def _install_a52sxq_face_unlock(
     ctx: PatchContext, stock_root: str | None = None
 ) -> None:
@@ -1814,11 +1849,19 @@ def _install_a52sxq_face_unlock(
     ):
         source = os.path.join(face_root, lib)
         if os.path.isfile(source):
-            stage(source, os.path.join(system_ext, "lib64", lib))
-            stage(
-                source,
+            targets = (
+                os.path.join(system_ext, "lib64", lib),
                 os.path.join(priv_dir, "lib", "arm64", lib),
             )
+            for target in targets:
+                stage(source, target)
+                if lib == "libMegviiUnlock.so":
+                    with open(target, "rb") as f:
+                        original = f.read()
+                    patched = _patch_megvii_thread_priority(original)
+                    if patched != original:
+                        with open(target, "wb") as f:
+                            f.write(patched)
 
     whitelist = os.path.join(face_root, "privapp_whitelist_co.aospa.sense.xml")
     if os.path.isfile(whitelist):
@@ -4761,19 +4804,29 @@ def _patch_a52sxq_udfps_bridge(out_dir: str) -> bool:
 
     with open(provider, "r") as f:
         text = f.read()
-    if "A52sxqUdfpsHelper;->ensureRegistered" not in text:
-        patched = 0
-        for signature in (
-            "onSystemReady()V",
-            "enrollPreOperation(Landroid/os/IBinder;Ljava/lang/String;I)V",
-            "authPreOperation(Landroid/os/IBinder;Ljava/lang/String;)V",
-        ):
-            text, did = _inject_after_method_locals(
-                text, signature, entry_injection, min_locals=3
-            )
-            patched += 1 if did else 0
-        if patched:
-            changed = True
+    # onSystemReady() is skipped when the fingerprint provider is not up yet
+    # (seen after a system_server restart), and FingerprintServiceExtImpl
+    # returns before the provider's authPreOperation() for keyguard clients.
+    # closeFingerKeymodeIfOpen() runs ahead of that keyguard early return on
+    # every authenticate, so the lock screen registers the helper too.
+    # Without it only enrollment registered it, and fingerprint unlock stayed
+    # dead until a finger was (re-)enrolled.
+    for signature in (
+        "onSystemReady()V",
+        "enrollPreOperation(Landroid/os/IBinder;Ljava/lang/String;I)V",
+        "authPreOperation(Landroid/os/IBinder;Ljava/lang/String;)V",
+        "closeFingerKeymodeIfOpen()V",
+    ):
+        method_start = text.find(f".method public {signature}\n")
+        if method_start == -1:
+            continue
+        method_end = text.find(".end method", method_start)
+        if "A52sxqUdfpsHelper;->ensureRegistered" in text[method_start:method_end]:
+            continue
+        text, did = _inject_after_method_locals(
+            text, signature, entry_injection, min_locals=3
+        )
+        changed = changed or did
     # Pre-light the spot as soon as enrollment starts so the first press
     # isn't captured before HBM is up.
     if f"{helper}->onEnrollStart()V" not in text:
@@ -6042,6 +6095,46 @@ _A52SXQ_TOUCH_NODE_HELPER_SMALI = """.class public Lcom/android/server/wm/A52sxq
     return v0
 .end method
 """
+
+
+def _patch_a52sxq_face_camera_state(out_dir: str) -> bool:
+    """Don't announce face unlock's front-camera use to SystemUI.
+
+    Every face unlock opens the front camera from co.aospa.sense, and the
+    "oplus.intent.action.camerastate" broadcast makes SystemUI add an
+    OplusFrontCameraPinholeView window and play the punch-hole glow animation
+    on its own render thread. That lands exactly on the AOD -> lock screen ->
+    home transition. Skip the broadcast for face unlock only; real camera
+    apps still get the animation.
+    """
+    svc = _find_smali(
+        out_dir,
+        os.path.join("com", "android", "server", "camera", "OplusCameraStateBroadcast.smali"),
+    )
+    if not svc:
+        return False
+    with open(svc) as f:
+        text = f.read()
+    if "cond_a52sxq_cam_state" in text:
+        return False
+    injection = (
+        "\n    const-string v0, \"co.aospa.sense\"\n\n"
+        "    invoke-virtual {v0, p3}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z\n\n"
+        "    move-result v0\n\n"
+        "    if-eqz v0, :cond_a52sxq_cam_state\n\n"
+        "    return-void\n\n"
+        "    :cond_a52sxq_cam_state\n"
+    )
+    text, did = _inject_after_method_locals(
+        text,
+        "notifyCameraState(Landroid/content/Context;ILjava/lang/String;ILjava/lang/String;I)V",
+        injection,
+        min_locals=1,
+    )
+    if did:
+        with open(svc, "w") as f:
+            f.write(text)
+    return did
 
 
 def _patch_a52sxq_touch_node_fallback(out_dir: str) -> bool:
@@ -8856,6 +8949,7 @@ def _patch_oos17_frameworks(
             changed = _patch_a52sxq_plus_key_chord(out_dir) or changed
             changed = _patch_a52sxq_raise_to_wake(out_dir) or changed
             changed = _patch_a52sxq_touch_node_fallback(out_dir) or changed
+            changed = _patch_a52sxq_face_camera_state(out_dir) or changed
             changed = (
                 _patch_a52sxq_display_panel_feature_stub(out_dir) or changed
             )

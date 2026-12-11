@@ -1354,6 +1354,8 @@ def test_patch_a52sxq_udfps_bridge(tmp_path):
         f"    .locals 2\n\n    return-void\n.end method\n\n"
         f".method public authPreOperation(Landroid/os/IBinder;Ljava/lang/String;)V\n"
         f"    .locals 2\n\n    return-void\n.end method\n\n"
+        f".method public closeFingerKeymodeIfOpen()V\n    .locals 4\n\n"
+        f"    const/4 v0, 0x0\n\n    return-void\n.end method\n\n"
         f".method public handleOnPointerDown()Z\n    .locals 5\n\n"
         f"    iput-boolean v0, p0, {cls}->mIsTouchDownState:Z\n\n"
         f"    const/4 v0, 0x0\n\n    return v0\n.end method\n\n"
@@ -1431,7 +1433,13 @@ def test_patch_a52sxq_udfps_bridge(tmp_path):
     )
 
     text = provider.read_text()
-    assert text.count("A52sxqUdfpsHelper;->ensureRegistered") == 3
+    assert text.count("A52sxqUdfpsHelper;->ensureRegistered") == 4
+    # keyguard auth returns before the provider's authPreOperation(), so the
+    # helper must also register from closeFingerKeymodeIfOpen()
+    close = text[text.index(".method public closeFingerKeymodeIfOpen()V"):]
+    close = close[: close.index(".end method")]
+    assert "->ensureRegistered(" in close
+    assert "    .locals 4\n" in close
     pre = text[text.index(".method public enrollPreOperation"):]
     pre = pre[: pre.index(".end method")]
     assert pre.index("->ensureRegistered(") < pre.index("A52sxqUdfpsHelper;->onEnrollStart()V")
@@ -5319,3 +5327,64 @@ def test_a52sxq_boot_setup_keeps_live_alerts_engine():
     debloat = debloat[: debloat.index("done")]
     assert "com.oplus.pantanal.ums" not in debloat
     assert "pm enable com.oplus.pantanal.ums" in script
+
+
+def test_patch_megvii_thread_priority_only_touches_setprio_calls():
+    from tools.porting.vendors.oplus import (
+        _MEGVII_SETPRIO_PROLOGUE,
+        _patch_megvii_thread_priority,
+    )
+
+    mov_m10 = bytes.fromhex("20018012")
+    nop = bytes.fromhex("1f2003d5")
+
+    def bl(src, dst):
+        return (0x94000000 | (((dst - src) // 4) & 0x3FFFFFF)).to_bytes(4, "little")
+
+    func = 0x100
+    data = bytearray(nop * 0x80)
+    data[func : func + 16] = _MEGVII_SETPRIO_PROLOGUE
+    data[0x10:0x14] = mov_m10  # mov w0,#-10; bl setprio -> patched
+    data[0x14:0x18] = bl(0x14, func)
+    data[0x40:0x44] = mov_m10  # mov w0,#-10; bl elsewhere -> kept
+    data[0x44:0x48] = bl(0x44, 0x20)
+    data[0x60:0x64] = mov_m10  # no call after it -> kept
+    data[0x70:0x74] = mov_m10  # mov w0,#-10; b setprio (tail call) -> patched
+    data[0x74:0x78] = ((0x14000000 | (((func - 0x74) // 4) & 0x3FFFFFF))).to_bytes(4, "little")
+    original = bytes(data)
+
+    patched = _patch_megvii_thread_priority(original)
+    assert patched[0x10:0x14] == bytes.fromhex("00008052")
+    assert patched[0x40:0x44] == mov_m10
+    assert patched[0x60:0x64] == mov_m10
+    assert patched[0x70:0x74] == bytes.fromhex("00008052")
+    diff = [
+        i for i in range(0, len(original), 4) if original[i : i + 4] != patched[i : i + 4]
+    ]
+    assert diff == [0x10, 0x70]
+    assert _patch_megvii_thread_priority(patched) == patched
+
+
+def test_patch_a52sxq_face_camera_state_skips_face_unlock(tmp_path):
+    from tools.porting.vendors.oplus import _patch_a52sxq_face_camera_state
+
+    cam = tmp_path / "com" / "android" / "server" / "camera"
+    cam.mkdir(parents=True)
+    smali = cam / "OplusCameraStateBroadcast.smali"
+    smali.write_text(
+        ".class public Lcom/android/server/camera/OplusCameraStateBroadcast;\n"
+        ".super Ljava/lang/Object;\n\n"
+        ".method public notifyCameraState(Landroid/content/Context;ILjava/lang/String;ILjava/lang/String;I)V\n"
+        "    .locals 4\n\n"
+        "    :try_start_0\n"
+        "    new-instance v0, Landroid/content/Intent;\n\n"
+        "    return-void\n"
+        ".end method\n"
+    )
+    assert _patch_a52sxq_face_camera_state(str(tmp_path)) is True
+    text = smali.read_text()
+    body = text[text.index(".method public notifyCameraState"):]
+    assert body.index('const-string v0, "co.aospa.sense"') < body.index(":try_start_0")
+    assert "invoke-virtual {v0, p3}, Ljava/lang/String;->equals" in body
+    assert "    .locals 4\n" in body
+    assert _patch_a52sxq_face_camera_state(str(tmp_path)) is False
