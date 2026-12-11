@@ -21,7 +21,7 @@ if [ -b /dev/block/zram0 ] && [ -w /sys/block/zram0/disksize ]; then
     if [ "$cur_zram" -lt 4000000000 ] 2>/dev/null; then
         if swapoff /dev/block/zram0 2>/dev/null; then
             echo 1 > /sys/block/zram0/reset 2>/dev/null || true
-            echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+            echo zstd > /sys/block/zram0/comp_algorithm 2>/dev/null || echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null || true
             echo 4294967296 > /sys/block/zram0/disksize 2>/dev/null || true
             mkswap /dev/block/zram0 >/dev/null 2>&1 || true
             swapon /dev/block/zram0 -p 32758 2>/dev/null || swapon /dev/block/zram0 2>/dev/null || true
@@ -186,4 +186,17 @@ if [ "$(settings get global a52sxq_ota_components_off 2>/dev/null)" != "1" ] \
     am force-stop com.oplus.ota 2>/dev/null || true
     # Retry next boot if PackageManager refused any of them.
     [ "$ota_failed" = 0 ] && settings put global a52sxq_ota_components_off 1
+fi
+
+# Keep foreground uclamp uncapped, allow all 8 cores in foreground cpuset,
+# and move HWC display composer off LITTLE cores (0-2 -> 0-7).
+echo max > /dev/cpuctl/foreground/cpu.uclamp.max 2>/dev/null || true
+echo 0-7 > /dev/cpuset/foreground/cpus 2>/dev/null || true
+cpuset_dst="/dev/cpuset/sf/tasks"
+[ -w "$cpuset_dst" ] || cpuset_dst="/dev/cpuset/display/tasks"
+cpid="$(pidof vendor.qti.hardware.display.composer-service 2>/dev/null || echo "")"
+if [ -n "$cpid" ] && [ -w "$cpuset_dst" ]; then
+    for tid in /proc/$cpid/task/*; do
+        [ -e "$tid" ] && echo "${tid##*/}" > "$cpuset_dst" 2>/dev/null || true
+    done
 fi

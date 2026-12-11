@@ -97,15 +97,6 @@
             "ResetOnInit": true
         },
         {
-            "Name": "UclampFgMax",
-            "Path": "/dev/cpuctl/foreground/cpu.uclamp.max",
-            "Values": [
-                "0",
-                "50"
-            ],
-            "ResetOnInit": true
-        },
-        {
             "Name": "GPUMaxFreq",
             "Path": "/sys/class/kgsl/kgsl-3d0/devfreq/max_freq",
             "Values": [
@@ -119,10 +110,11 @@
             "Name": "GPUMinFreq",
             "Path": "/sys/class/kgsl/kgsl-3d0/devfreq/min_freq",
             "Values": [
+                "550000000",
                 "450000000",
-                "320000000",
-                "180000000"
+                "315000000"
             ],
+            "DefaultIndex": 2,
             "ResetOnInit": true
         },
         {
@@ -360,6 +352,12 @@
             "Value": "3879"
         },
         {
+            "PowerHint": "INTERACTION",
+            "Node": "GPUMinFreq",
+            "Duration": 0,
+            "Value": "450000000"
+        },
+        {
             "PowerHint": "LAUNCH",
             "Node": "UclampTAMin",
             "Duration": 3000,
@@ -423,7 +421,7 @@
             "PowerHint": "EXPENSIVE_RENDERING",
             "Node": "GPUMinFreq",
             "Duration": 0,
-            "Value": "450000000"
+            "Value": "550000000"
         },
         {
             "PowerHint": "EXPENSIVE_RENDERING",
@@ -512,8 +510,32 @@
         {
             "PowerHint": "DISPLAY_UPDATE_IMMINENT",
             "Node": "UclampTAMin",
-            "Duration": 100,
+            "Duration": 250,
             "Value": "30"
+        },
+        {
+            "PowerHint": "DISPLAY_UPDATE_IMMINENT",
+            "Node": "CPUBigClusterMinFreq",
+            "Duration": 250,
+            "Value": "1516800"
+        },
+        {
+            "PowerHint": "DISPLAY_UPDATE_IMMINENT",
+            "Node": "GPUMinFreq",
+            "Duration": 250,
+            "Value": "550000000"
+        },
+        {
+            "PowerHint": "DISPLAY_UPDATE_IMMINENT",
+            "Node": "GPUForceClkOn",
+            "Duration": 250,
+            "Value": "1"
+        },
+        {
+            "PowerHint": "DISPLAY_UPDATE_IMMINENT",
+            "Node": "GPUForceRailOn",
+            "Duration": 250,
+            "Value": "1"
         }
     ],
     "AdpfConfig": [
@@ -539,14 +561,14 @@
             "UclampMin_Low": 2,
             "UclampMax_EfficientBase": 0,
             "UclampMax_EfficientOffset": 0,
-            "ReportingRateLimitNs": 83333330,
+            "ReportingRateLimitNs": 16666666,
             "TargetTimeFactor": 1.4,
             "StaleTimeFactor": 20.0,
             "GpuBoostOn": false,
             "GpuCapacityBoostMax": 325000,
             "GpuCapacityLoadUpHeadroom": 0,
             "GPUSysfsPath": "/sys/class/kgsl/kgsl-3d0/devfreq",
-            "HeuristicBoost_On": false,
+            "HeuristicBoost_On": true,
             "HeuristicRampup": false,
             "DefaultRampupMult": 1.0,
             "HighRampupMult": 4.0,

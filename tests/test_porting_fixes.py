@@ -4930,6 +4930,41 @@ def test_a52sxq_powerhint_config_valid_and_mounted():
         "mount none /system/etc/a52sxq/powerhint_a52sxq.json "
         "/vendor/etc/powerhint.json bind"
     ) in init_rc
+    assert "UclampFgMax" not in nodes
+    assert nodes["GPUMinFreq"]["Values"] == [
+        "550000000",
+        "450000000",
+        "315000000",
+    ]
+    assert nodes["GPUMinFreq"]["DefaultIndex"] == 2
+    assert cfg["AdpfConfig"][0]["ReportingRateLimitNs"] <= 20_000_000
+    for expected in (
+        "write /dev/cpuctl/foreground/cpu.uclamp.max max",
+        "setprop dalvik.vm.heaptargetutilization 0.75",
+        "setprop debug.sf.disable_backpressure 0",
+        "setprop debug.sf.latch_unsignaled 0",
+        "setprop debug.sf.auto_latch_unsignaled 1",
+        "setprop persist.renderengine.window_blur_kawase2_preallocate_buffers 1",
+        "setprop debug.sf.unidraw.bg_cache_update_ms 32",
+    ):
+        assert expected in init_rc
+
+    boot_setup = (
+        repo / "patches/37/oxygenos/system/bin/a52sxq-boot-setup.sh"
+    ).read_text()
+    assert "vendor.qti.hardware.display.composer-service" in boot_setup
+    assert "/dev/cpuset/sf/tasks" in boot_setup
+    assert "/dev/cpuset/foreground/cpus" in boot_setup
+    assert "echo zstd > /sys/block/zram0/comp_algorithm" in boot_setup
+
+    cil = (repo / "patches/37/oxygenos/a52sxq_boot_avcs.cil").read_text()
+    for rule in (
+        "(allow hal_power_default hal_power_default (capability (sys_nice)))",
+        "(allow hal_power_default hal_graphics_composer_default (unix_stream_socket (connectto)))",
+        "(allow a52sxq_init cgroup (file (getattr open read write)))",
+    ):
+        assert rule in cil
+
     assert any(
         line.startswith(r"/system/etc/a52sxq/powerhint_a52sxq\.json")
         and line.endswith("u:object_r:vendor_configs_file:s0")

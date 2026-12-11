@@ -7,6 +7,15 @@ on post-fs-data && property:ro.product.vendor.device=a52sxq
     mount none /system/etc/a52sxq/display_id_4630947232161729154.xml /vendor/etc/displayconfig/display_id_4630947232161729154.xml bind
     mount none /system/etc/a52sxq/powerhint_a52sxq.json /vendor/etc/powerhint.json bind
     mount none /system/etc/a52sxq/sec_touchscreen.kl /vendor/usr/keylayout/sec_touchscreen.kl bind
+    # Override /vendor/build.prop defaults before zygote & SurfaceFlinger start,
+    # and keep /dev/cpuctl/foreground uncapped.
+    write /dev/cpuctl/foreground/cpu.uclamp.max max
+    setprop dalvik.vm.heaptargetutilization 0.75
+    setprop debug.sf.disable_backpressure 0
+    setprop debug.sf.latch_unsignaled 0
+    setprop debug.sf.auto_latch_unsignaled 1
+    setprop persist.renderengine.window_blur_kawase2_preallocate_buffers 1
+    setprop debug.sf.unidraw.bg_cache_update_ms 32
     exec u:r:a52sxq_init:s0 root root -- /system/bin/sh /system/bin/a52sxq-fod-setup.sh
     wait /dev/block/by-name/sec_efs
     mount ext4 /dev/block/by-name/sec_efs /efs ro nosuid nodev noatime noload
